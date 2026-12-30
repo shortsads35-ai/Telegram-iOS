@@ -1,0 +1,88 @@
+name: Fork build (IPA for sideloading)
+
+on:
+  push:
+    branches: [ 'claude/**' ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Select Xcode from versions.json
+        run: |
+          XCODE_VERSION=$(python3 -c 'import json; print(json.load(open("versions.json"))["xcode"])')
+          sudo xcode-select -s "/Applications/Xcode_$XCODE_VERSION.app/Contents/Developer"
+          xcodebuild -version
+          df -h /
+
+      - name: Restore Bazel cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/telegram-bazel-cache
+          key: bazel-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: bazel-
+
+      # Repository secrets TELEGRAM_API_ID / TELEGRAM_API_HASH replace the defaults when set.
+      - name: Prepare configuration
+        env:
+          TELEGRAM_API_ID: ${{ secrets.TELEGRAM_API_ID }}
+          TELEGRAM_API_HASH: ${{ secrets.TELEGRAM_API_HASH }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          config = json.load(open('build-system/appstore-configuration.json'))
+          api_id, api_hash = os.environ['TELEGRAM_API_ID'], os.environ['TELEGRAM_API_HASH']
+          if api_id and api_hash:
+              config['api_id'], config['api_hash'] = api_id, api_hash
+          else:
+              print('::warning::TELEGRAM_API_ID / TELEGRAM_API_HASH are not set: compile check only, do not install this build')
+          json.dump(config, open(os.environ['RUNNER_TEMP'] + '/configuration.json', 'w'))
+          PY
+
+      - name: Build
+        run: |
+          set -o pipefail
+          python3 build-system/Make/ImportCertificates.py --path build-system/fake-codesigning/certs
+          python3 -u build-system/Make/Make.py \
+            --cacheDir="$HOME/telegram-bazel-cache" \
+            build \
+            --configurationPath="$RUNNER_TEMP/configuration.json" \
+            --codesigningInformationPath=build-system/fake-codesigning \
+            --configuration=release_arm64 \
+            --continueOnError \
+            --buildNumber="$((100000 + GITHUB_RUN_NUMBER))" 2>&1 | tee "$RUNNER_TEMP/build.log"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Telegram-ipa
+          path: bazel-bin/Telegram/Telegram.ipa
+          if-no-files-found: error
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: ${{ runner.temp }}/build.log
+          if-no-files-found: ignore
+
+      - name: Save Bazel cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/telegram-bazel-cache
+          key: bazel-${{ github.run_id }}-${{ github.run_attempt }}
