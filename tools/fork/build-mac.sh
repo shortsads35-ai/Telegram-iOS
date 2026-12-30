@@ -36,10 +36,19 @@ json.dump(config, open(sys.argv[1], 'w'))
 PY
     )
 fi
+# The repository's placeholder provisioning profiles expired in October 2026; the simulator needs none.
+echo "build --//Telegram:disableProvisioningProfiles" > local.bazelrc
 # Fewer parallel compilers on Macs with little memory.
-if [ "$(sysctl -n hw.memsize)" -le 17179869184 ]; then
-    echo "build --jobs=3" > local.bazelrc
-    [ "$(sysctl -n hw.memsize)" -gt 8589934592 ] || echo "build --jobs=2" > local.bazelrc
+MEMORY="$(sysctl -n hw.memsize)"
+if [ "$MEMORY" -le 8589934592 ]; then
+    echo "build --jobs=2" >> local.bazelrc
+elif [ "$MEMORY" -le 17179869184 ]; then
+    echo "build --jobs=3" >> local.bazelrc
+fi
+# Xcode ships without the Metal compiler; it is a separate download.
+if ! xcrun metal --version >/dev/null 2>&1; then
+    echo "The Metal compiler is missing. Run: xcodebuild -downloadComponent MetalToolchain"
+    exit 1
 fi
 
 echo "== 3/3 Build (hours the first time; log: $LOG)"
