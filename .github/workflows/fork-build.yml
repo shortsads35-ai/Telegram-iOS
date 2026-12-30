@@ -13,6 +13,13 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Tells a missing xcode-27 runner apart from an account that gets no macOS runners at all.
+  runner-probe:
+    runs-on: macos-26
+    timeout-minutes: 5
+    steps:
+      - run: sw_vers; ls -d /Applications/Xcode*; df -h /
+
   build:
     runs-on: xcode-27
     timeout-minutes: 350
