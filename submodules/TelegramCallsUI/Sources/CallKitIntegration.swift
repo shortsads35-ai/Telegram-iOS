@@ -63,13 +63,24 @@ public final class CallKitIntegration {
     /// failure — the caller must surface it.
     func startCall(context: AccountContext, peerId: EnginePeer.Id, phoneNumber: String?, localContactId: String?, isVideo: Bool, displayTitle: String, completion: ((Error?) -> Void)? = nil) {
         sharedProviderDelegate?.startCall(context: context, peerId: peerId, phoneNumber: phoneNumber, isVideo: isVideo, displayTitle: displayTitle, completion: { [weak self] error in
-            if error == nil {
-                self?.donateIntent(peerId: peerId, displayTitle: displayTitle, localContactId: localContactId)
+            if error == nil, let self, self.recordsCalls {
+                self.donateIntent(peerId: peerId, displayTitle: displayTitle, localContactId: localContactId)
             }
             completion?(error)
         })
     }
     
+    private var recordsCalls = true
+
+    /// Whether calls are left in the system's own call list and suggestions. Off while a hidden account is open.
+    public func updateRecordsCalls(_ value: Bool) {
+        guard self.recordsCalls != value else {
+            return
+        }
+        self.recordsCalls = value
+        sharedProviderDelegate?.updateIncludesCallsInRecents(value)
+    }
+
     func answerCall(uuid: UUID) {
         #if DEBUG
         print("CallKitIntegration: Answer call \(uuid)")
@@ -176,6 +187,12 @@ class CallKitProviderDelegate: NSObject, CXProviderDelegate {
         }
         
         return providerConfiguration
+    }
+    
+    func updateIncludesCallsInRecents(_ value: Bool) {
+        let configuration = CallKitProviderDelegate.providerConfiguration()
+        configuration.includesCallsInRecents = value
+        self.provider.configuration = configuration
     }
     
     private func requestTransaction(_ transaction: CXTransaction, completion: ((Error?) -> Void)? = nil) {

@@ -89,7 +89,7 @@ private enum DebugAccountsControllerEntry: ItemListNodeEntry {
 private func debugAccountsControllerEntries(view: AccountRecordsView<TelegramAccountManagerTypes>, presentationData: PresentationData) -> [DebugAccountsControllerEntry] {
     var entries: [DebugAccountsControllerEntry] = []
     
-    for entry in view.records.sorted(by: {
+    for entry in view.records.filter({ !$0.isHiddenAccount }).sorted(by: {
         $0.id < $1.id
     }) {
         entries.append(.record(presentationData.theme, entry, entry.id == view.currentRecord?.id))

@@ -22,6 +22,7 @@ final class PasscodeSetupControllerNode: ASDisplayNode {
     private var presentationData: PresentationData
     private var mode: PasscodeSetupControllerMode
     private let useCustomNumericKeyboard: Bool
+    private let allowPasscodeTypeChange: Bool
     private let keyboard = ComponentView<Empty>()
     private var isCustomInputActive = true
     private var previousDisplaysCustomKeyboard: Bool?
@@ -63,10 +64,11 @@ final class PasscodeSetupControllerNode: ASDisplayNode {
     
     private var validLayout: (ContainerViewLayout, CGFloat)?
     
-    init(presentationData: PresentationData, mode: PasscodeSetupControllerMode, useCustomNumericKeyboard: Bool) {
+    init(presentationData: PresentationData, mode: PasscodeSetupControllerMode, useCustomNumericKeyboard: Bool, allowPasscodeTypeChange: Bool = true) {
         self.presentationData = presentationData
         self.mode = mode
         self.useCustomNumericKeyboard = useCustomNumericKeyboard
+        self.allowPasscodeTypeChange = allowPasscodeTypeChange
         
         self.wrapperNode = ASDisplayNode()
         
@@ -118,6 +120,8 @@ final class PasscodeSetupControllerNode: ASDisplayNode {
                 self.modeButtonNode.isAccessibilityElement = false
                 text = self.presentationData.strings.EnterPasscode_EnterPasscode
             case let .setup(change, _):
+                self.modeButtonNode.isHidden = !allowPasscodeTypeChange
+                self.modeButtonNode.isAccessibilityElement = allowPasscodeTypeChange
                 if change {
                     text = self.presentationData.strings.EnterPasscode_EnterNewPasscodeChange
                 } else {
@@ -367,8 +371,8 @@ final class PasscodeSetupControllerNode: ASDisplayNode {
                             self.titleNode.attributedText = NSAttributedString(string: self.presentationData.strings.EnterPasscode_EnterNewPasscodeChange, font: Font.regular(16.0), textColor: self.presentationData.theme.list.itemPrimaryTextColor)
                             self.subtitleNode.isHidden = false
                             self.subtitleNode.attributedText = NSAttributedString(string: self.presentationData.strings.PasscodeSettings_DoNotMatch, font: Font.regular(16.0), textColor: self.presentationData.theme.list.itemPrimaryTextColor)
-                            self.modeButtonNode.isHidden = false
-                            self.modeButtonNode.isAccessibilityElement = true
+                            self.modeButtonNode.isHidden = !self.allowPasscodeTypeChange
+                            self.modeButtonNode.isAccessibilityElement = self.allowPasscodeTypeChange
                             
                             UIAccessibility.post(notification: UIAccessibility.Notification.announcement, argument: self.presentationData.strings.PasscodeSettings_DoNotMatch)
                             

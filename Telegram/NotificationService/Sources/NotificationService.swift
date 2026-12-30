@@ -905,7 +905,8 @@ private final class NotificationServiceHandler {
             let shouldSynchronizeState = true//automaticMediaDownloadSettings.energyUsageSettings.synchronizeInBackground
 
             if let keyId = notificationPayloadKeyId(data: payloadData) {
-                outer: for listRecord in records.records {
+                // A hidden account's notification is treated as one for an account this device does not have.
+                outer: for listRecord in records.records where !listRecord.isHiddenAccount {
                     for attribute in listRecord.attributes {
                         if case let .backupData(backupData) = attribute {
                             if let notificationEncryptionKeyId = backupData.data?.notificationEncryptionKeyId {
@@ -971,7 +972,7 @@ private final class NotificationServiceHandler {
                 // extension runs out of time, already names the account. Only when it is named:
                 // every transaction here takes the database write lock the app may hold.
                 let recipientAccountName: Signal<String?, NoError>
-                if notificationsNameRecipientAccount(records: records.records, notificationsFromAllAccounts: inAppNotificationSettings.displayNotificationsFromAllAccounts, isCurrentAccount: isCurrentAccount) {
+                if notificationsNameRecipientAccount(records: records.records.filter({ !$0.isHiddenAccount }), notificationsFromAllAccounts: inAppNotificationSettings.displayNotificationsFromAllAccounts, isCurrentAccount: isCurrentAccount) {
                     recipientAccountName = stateManager.postbox.transaction { transaction -> String? in
                         return notificationRecipientAccountName(accountPeer: transaction.getPeer(accountPeerId).flatMap(EnginePeer.init))
                     }

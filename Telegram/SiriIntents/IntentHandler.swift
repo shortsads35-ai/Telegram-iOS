@@ -28,7 +28,7 @@ private let accountOpening = SharedOpening<AccountRecordId, Account>()
 /// not read or send with the revoked session; `currentAccount` yields nothing for such a
 /// record, and the cache must agree.
 func usableAccountRecordId(_ record: AccountRecord<TelegramAccountManagerTypes.Attribute>?) -> AccountRecordId? {
-    guard let record else {
+    guard let record, !record.isHiddenAccount else {
         return nil
     }
     for attribute in record.attributes {
@@ -220,7 +220,7 @@ class DefaultIntentHandler: INExtension, INSendMessageIntentHandling, INSearchFo
                         return false
                     }
                 })
-                if isLoggedOut {
+                if isLoggedOut || record.isHiddenAccount {
                     continue
                 }
                 var backupData: AccountBackupData?
@@ -1045,7 +1045,7 @@ private final class WidgetIntentHandler {
                     return false
                 }
             })
-            if isLoggedOut {
+            if isLoggedOut || record.isHiddenAccount {
                 continue
             }
             var backupData: AccountBackupData?

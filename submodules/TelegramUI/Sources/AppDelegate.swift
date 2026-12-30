@@ -212,6 +212,9 @@ private struct AccountManagerState {
 private func extractAccountManagerState(records: AccountRecordsView<TelegramAccountManagerTypes>) -> AccountManagerState {
     return AccountManagerState(
         notificationKeys: records.records.compactMap { record -> AccountManagerState.NotificationKey? in
+            if record.isHiddenAccount {
+                return nil
+            }
             for attribute in record.attributes {
                 if case let .backupData(backupData) = attribute {
                     if let notificationEncryptionKeyId = backupData.data?.notificationEncryptionKeyId, let notificationEncryptionKey = backupData.data?.notificationEncryptionKey {

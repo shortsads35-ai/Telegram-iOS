@@ -47,6 +47,7 @@ public final class PasscodeSetupController: ViewController {
     private let preferredModalWidth: CGFloat?
     private let useCustomNumericKeyboard: Bool
     private let allowFourDigitPasscode: Bool
+    private let allowPasscodeTypeChange: Bool
     private weak var passcodeModeContextController: ContextController?
     
     public var complete: ((String, Bool) -> Void)?
@@ -66,12 +67,13 @@ public final class PasscodeSetupController: ViewController {
     
     private var nextAction: UIBarButtonItem?
     
-    public init(context: AccountContext, mode: PasscodeSetupControllerMode, authenticationScope: PasscodeSession.Scope = .settings, preferredModalWidth: CGFloat? = nil, useCustomNumericKeyboard: Bool = true, allowFourDigitPasscode: Bool = true) {
+    public init(context: AccountContext, mode: PasscodeSetupControllerMode, authenticationScope: PasscodeSession.Scope = .settings, preferredModalWidth: CGFloat? = nil, useCustomNumericKeyboard: Bool = true, allowFourDigitPasscode: Bool = true, allowPasscodeTypeChange: Bool = true) {
         self.context = context
         self.mode = mode
         self.preferredModalWidth = preferredModalWidth
         self.useCustomNumericKeyboard = useCustomNumericKeyboard
         self.allowFourDigitPasscode = allowFourDigitPasscode
+        self.allowPasscodeTypeChange = allowPasscodeTypeChange
         self.presentationData = context.sharedContext.currentPresentationData.with { $0 }
         if case let .entry(challenge) = mode {
             let reference = passcodeCredentialReference(from: challenge)
@@ -120,9 +122,12 @@ public final class PasscodeSetupController: ViewController {
     }
 
     override public func loadDisplayNode() {
-        self.displayNode = PasscodeSetupControllerNode(presentationData: self.presentationData, mode: self.mode, useCustomNumericKeyboard: self.useCustomNumericKeyboard)
+        self.displayNode = PasscodeSetupControllerNode(presentationData: self.presentationData, mode: self.mode, useCustomNumericKeyboard: self.useCustomNumericKeyboard, allowPasscodeTypeChange: self.allowPasscodeTypeChange)
         self.displayNodeDidLoad()
         
+        if case .setup(_, .alphanumeric) = self.mode {
+            self.navigationItem.rightBarButtonItem = self.nextAction
+        }
         
         self.controllerNode.selectPasscodeMode = { [weak self] sourceNode in
             self?.openPasscodeModeMenu(sourceNode: sourceNode)

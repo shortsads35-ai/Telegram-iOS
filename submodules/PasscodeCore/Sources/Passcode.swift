@@ -243,6 +243,23 @@ public struct PasscodeProtectionSettings: Equatable, Sendable {
     public let biometricsEnabled: Bool
 }
 
+/// Recognises a second passcode (a hidden account's) without storing it. It opens nothing by itself.
+public struct PasscodeVerifier: Equatable, Sendable {
+    public let id: String
+    public let kind: PasscodeKind
+    public let salt: Data
+    public let iterations: Int
+    public let value: Data
+
+    public init(id: String, kind: PasscodeKind, salt: Data, iterations: Int, value: Data) {
+        self.id = id
+        self.kind = kind
+        self.salt = salt
+        self.iterations = iterations
+        self.value = value
+    }
+}
+
 @available(macOS 10.15, *)
 public final class PasscodeCredentialStore: @unchecked Sendable {
     public static let shared = PasscodeCredentialStore(storage: PasscodeKeychain())
@@ -511,6 +528,53 @@ public final class PasscodeCredentialStore: @unchecked Sendable {
             }
             try self.storage.remove("attempts")
             return PasscodeSession(credentialId: record.id, revision: record.revision, key: key, scope: scope, authentication: .passcode, lifetime: lifetime)
+        }
+    }
+
+    /// Whether `code` is the app's own passcode. The caller has already authenticated, so this counts no attempt.
+    public func isCurrentPasscode(_ code: String) throws -> Bool {
+        try self.serialized {
+            guard let record = try self.load(), let kind = record.kind, let salt = record.salt,
+                  let iterations = record.iterations, let wrapped = record.wrappedKey else { throw PasscodeError.authenticationRequired }
+            var kek = try PasscodeCrypto.derive(code: kind.normalize(code), deviceSecret: self.deviceSecret(), salt: salt, iterations: iterations)
+            defer { kek.resetBytes(in: 0 ..< kek.count) }
+            return (try? PasscodeCrypto.open(wrapped, key: kek, context: "credential.v1:\(record.id):\(kind.rawValue)")) != nil
+        }
+    }
+
+    public func makeVerifier(code: String, kind: PasscodeKind) throws -> PasscodeVerifier {
+        try self.serialized {
+            let code = kind.normalize(code)
+            guard !code.isEmpty else { throw PasscodeError.invalidCode }
+            let salt = try PasscodeCrypto.random(16)
+            let iterations = self.iterationCount()
+            let value = try PasscodeCrypto.derive(code: code, deviceSecret: self.deviceSecret(), salt: salt, iterations: iterations)
+            return PasscodeVerifier(id: UUID().uuidString, kind: kind, salt: salt, iterations: iterations, value: value)
+        }
+    }
+
+    /// The id of the verifier `code` belongs to. Call it only after `verify` has answered `.invalidCode`: that call
+    /// applied the cooldown and counted the attempt, which a match here clears. One derivation runs even with no
+    /// verifiers, so that a wrong code takes no less time when there is nothing hidden.
+    public func matchVerifier(_ code: String, verifiers: [PasscodeVerifier]) throws -> String? {
+        try self.serialized {
+            let deviceSecret = try self.deviceSecret()
+            if verifiers.isEmpty {
+                _ = try PasscodeCrypto.derive(code: code, deviceSecret: deviceSecret, salt: PasscodeCrypto.random(16), iterations: self.iterationCount())
+                return nil
+            }
+            var result: String?
+            for verifier in verifiers {
+                // One damaged verifier must not keep the others from being checked.
+                guard let value = try? PasscodeCrypto.derive(code: verifier.kind.normalize(code), deviceSecret: deviceSecret, salt: verifier.salt, iterations: verifier.iterations) else { continue }
+                if value.count == verifier.value.count, zip(value, verifier.value).reduce(UInt8(0), { $0 | ($1.0 ^ $1.1) }) == 0, result == nil {
+                    result = verifier.id
+                }
+            }
+            if result != nil {
+                try self.storage.remove("attempts")
+            }
+            return result
         }
     }
 

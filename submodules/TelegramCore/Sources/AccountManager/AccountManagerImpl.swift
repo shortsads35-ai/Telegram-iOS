@@ -71,6 +71,8 @@ final class AccountManagerImpl<Types: AccountManagerTypes> {
     private let canCleanPasscodeMetadata: Bool
     private let resolveAccessChallenge: (PostboxAccessChallengeData?, Bool) throws -> PostboxAccessChallengeData?
     
+    var hiddenAccountSession: HiddenAccountSession?
+    
     private var tables: [Table] = []
     
     private var currentAtomicState: AccountManagerAtomicState<Types>
@@ -312,6 +314,7 @@ final class AccountManagerImpl<Types: AccountManagerTypes> {
                 return nil
             }
         }, setCurrentId: { id in
+            self.hiddenAccountSession?.currentAccountWillChange(to: id)
             self.currentAtomicState.currentRecordId = id
             self.currentMetadataOperations.append(.updateCurrentAccountId(id))
             self.currentAtomicStateUpdated = true
@@ -774,6 +777,7 @@ public final class AccountManager<Types: AccountManagerTypes> {
     private let queue: Queue
     private let impl: QueueLocalObject<AccountManagerImpl<Types>>
     public let temporarySessionId: Int64
+    public let hiddenAccountSession = HiddenAccountSession()
     
     /// The app's account records, or nil when they cannot be read (see the implementation).
     public static func getCurrentRecords(basePath: String) -> (records: [AccountRecord<Types.Attribute>], currentId: AccountRecordId?)? {
@@ -789,9 +793,11 @@ public final class AccountManager<Types: AccountManagerTypes> {
         let queue = self.queue
         let mediaBox = MediaBox(basePath: basePath + "/media", isMainProcess: removeDatabaseOnError)
         self.mediaBox = mediaBox
+        let hiddenAccountSession = self.hiddenAccountSession
         let canCreateMediaKey = !isReadOnly && !isTemporary && encryptionParameters != nil
         self.impl = QueueLocalObject(queue: queue, generate: {
             if let value = AccountManagerImpl<Types>(queue: queue, basePath: basePath, isTemporary: isTemporary, isReadOnly: isReadOnly, useCaches: useCaches, removeDatabaseOnError: removeDatabaseOnError, temporarySessionId: temporarySessionId, accessChallenge: accessChallenge, encryptionParameters: encryptionParameters) {
+                value.hiddenAccountSession = hiddenAccountSession
                 if let key = value.mediaEncryptionKey(canCreate: canCreateMediaKey) {
                     mediaBox.configureEncryption(key: key)
                 }

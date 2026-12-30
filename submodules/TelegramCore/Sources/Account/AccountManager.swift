@@ -21,6 +21,7 @@ public enum TelegramAccountRecordAttribute: AccountRecordAttribute, Equatable {
         case sortOrder
         case loggedOut
         case supportUserInfo
+        case hiddenAccount
         case legacyRootObject = "_"
     }
 
@@ -29,6 +30,7 @@ public enum TelegramAccountRecordAttribute: AccountRecordAttribute, Equatable {
     case sortOrder(AccountSortOrderAttribute)
     case loggedOut(LoggedOutAccountAttribute)
     case supportUserInfo(AccountSupportUserInfo)
+    case hiddenAccount(HiddenAccountAttribute)
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -43,6 +45,8 @@ public enum TelegramAccountRecordAttribute: AccountRecordAttribute, Equatable {
             self = .loggedOut(loggedOut)
         } else if let supportUserInfo = try? container.decodeIfPresent(AccountSupportUserInfo.self, forKey: .supportUserInfo) {
             self = .supportUserInfo(supportUserInfo)
+        } else if let hiddenAccount = try? container.decodeIfPresent(HiddenAccountAttribute.self, forKey: .hiddenAccount) {
+            self = .hiddenAccount(hiddenAccount)
         } else {
             let legacyRootObjectData = try! container.decode(AdaptedPostboxDecoder.RawObjectData.self, forKey: .legacyRootObject)
             if legacyRootObjectData.typeHash == postboxEncodableTypeHash(AccountBackupDataAttribute.self) {
@@ -73,6 +77,8 @@ public enum TelegramAccountRecordAttribute: AccountRecordAttribute, Equatable {
             try container.encode(loggedOut, forKey: .loggedOut)
         case let .supportUserInfo(supportUserInfo):
             try container.encode(supportUserInfo, forKey: .supportUserInfo)
+        case let .hiddenAccount(hiddenAccount):
+            try container.encode(hiddenAccount, forKey: .hiddenAccount)
         }
     }
 

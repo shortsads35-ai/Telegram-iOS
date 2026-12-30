@@ -72,6 +72,7 @@ public final class PasscodeEntryController: ViewController {
     private var isPasscodeLocked = false
     private let credentialLockDisposable = MetaDisposable()
     
+    private let hiddenAccountDisposable = MetaDisposable()
     private let biometricsDisposable = MetaDisposable()
     private let biometricAuthenticationDisposable = MetaDisposable()
     private var hasOngoingBiometricsRequest = false
@@ -141,6 +142,7 @@ public final class PasscodeEntryController: ViewController {
     
     deinit {
         self.presentationDataDisposable?.dispose()
+        self.hiddenAccountDisposable.dispose()
         self.biometricsDisposable.dispose()
         self.biometricAuthenticationDisposable.dispose()
         self.inBackgroundDisposable?.dispose()
@@ -256,6 +258,10 @@ public final class PasscodeEntryController: ViewController {
                     if case let .success(session) = result { session.invalidate() }
                     return
                 }
+                if self.canUnlockHiddenAccount, case let .failure(error) = result, (error as? PasscodeError) == .invalidCode {
+                    self.verifyHiddenAccountCode(code, generation: generation)
+                    return
+                }
                 self.checkingCode = false
                 self.controllerNode.isUserInteractionEnabled = true
                 switch result {
@@ -267,6 +273,8 @@ public final class PasscodeEntryController: ViewController {
                         if self.completed != nil {
                             self.finishAuthentication(.success(nil))
                         } else {
+                            // The app's own passcode never leads into a hidden account.
+                            self.accountManager.hiddenAccountSession.close()
                             self.appLockContext.unlock()
                         }
                         let isMainApp = self.applicationBindings.isMainApp
@@ -277,9 +285,7 @@ public final class PasscodeEntryController: ViewController {
                 case let .failure(error):
                     switch error as? PasscodeError ?? .unavailable {
                     case .invalidCode:
-                        self.controllerNode.animateError()
-                        self.controllerNode.announceIncorrectPasscode()
-                        self.refreshCredentialCooldown()
+                        self.showIncorrectCode()
                     case let .cooldown(remaining):
                         self.controllerNode.resetInput()
                         self.updateCredentialCooldown(remaining)
@@ -290,6 +296,70 @@ public final class PasscodeEntryController: ViewController {
                 }
             }
         }
+    }
+
+    private func showIncorrectCode() {
+        self.controllerNode.animateError()
+        self.controllerNode.announceIncorrectPasscode()
+        self.refreshCredentialCooldown()
+    }
+
+    /// Hidden accounts open from the app's own lock screen only: not from the share extension, nor where the passcode
+    /// authorizes something else.
+    private var canUnlockHiddenAccount: Bool {
+        return self.applicationBindings.isMainApp && self.authenticationScope == .appUnlock && self.authenticated == nil && self.completed == nil
+    }
+
+    private func verifyHiddenAccountCode(_ code: String, generation: UInt64) {
+        let _ = (self.accountManager.transaction { transaction -> [(AccountRecordId, PasscodeVerifier)] in
+            return transaction.getRecords().compactMap { record -> (AccountRecordId, PasscodeVerifier)? in
+                guard !record.isLoggedOutAccount, let verifier = record.hiddenAccountAttribute?.verifier else {
+                    return nil
+                }
+                return (record.id, verifier)
+            }
+        }
+        |> deliverOn(Queue.concurrentDefaultQueue())
+        |> map { records -> AccountRecordId? in
+            guard let verifierId = try? PasscodeCredentialStore.shared.matchVerifier(code, verifiers: records.map({ $0.1 })) else {
+                return nil
+            }
+            return records.first(where: { $0.1.id == verifierId })?.0
+        }
+        |> deliverOnMainQueue).start(next: { [weak self] accountId in
+            guard let self, self.authenticationLifecycle.acceptsResult(generation: generation) else {
+                return
+            }
+            guard let accountId else {
+                self.checkingCode = false
+                self.controllerNode.isUserInteractionEnabled = true
+                self.showIncorrectCode()
+                return
+            }
+            let session = self.accountManager.hiddenAccountSession
+            session.unlock(id: accountId)
+            // The lock screen stays until the account is the one below it.
+            let isShown = session.primaryId
+            |> filter { $0 == accountId }
+            |> take(1)
+            |> map { _ -> Bool in true }
+            |> timeout(15.0, queue: .mainQueue(), alternate: .single(false))
+            |> deliverOnMainQueue
+            self.hiddenAccountDisposable.set(isShown.start(next: { [weak self] isShown in
+                guard let self, self.authenticationLifecycle.acceptsResult(generation: generation) else {
+                    session.close()
+                    return
+                }
+                self.checkingCode = false
+                self.controllerNode.isUserInteractionEnabled = true
+                if isShown, session.currentUnlockedId == accountId {
+                    self.appLockContext.unlock()
+                } else {
+                    session.close()
+                    self.showIncorrectCode()
+                }
+            }))
+        })
     }
 
     func requestBiometricsBeforePresentation(fallback: @escaping @MainActor () -> Void) {
@@ -450,6 +520,7 @@ public final class PasscodeEntryController: ViewController {
                     }
                     strongSelf.hasOngoingBiometricsRequest = false
                 } else {
+                    strongSelf.accountManager.hiddenAccountSession.close()
                     strongSelf.appLockContext.unlock()
                     strongSelf.hasOngoingBiometricsRequest = false
                 }

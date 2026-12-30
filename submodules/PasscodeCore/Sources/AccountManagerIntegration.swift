@@ -34,6 +34,19 @@ public func accessChallengeData(reference: PasscodeCredentialReference) -> Postb
     return .secured(id: reference.id, kind: kind)
 }
 
+public extension HiddenAccountAttribute {
+    init(verifier: PasscodeVerifier) {
+        self.init(id: verifier.id, kind: verifier.kind.rawValue, salt: verifier.salt, iterations: Int32(clamping: verifier.iterations), value: verifier.value)
+    }
+
+    var verifier: PasscodeVerifier? {
+        guard let kind = PasscodeKind(rawValue: self.kind) else {
+            return nil
+        }
+        return PasscodeVerifier(id: self.id, kind: kind, salt: self.salt, iterations: Int(self.iterations), value: self.value)
+    }
+}
+
 /// nil input requests authority without migrating legacy metadata. A nil result
 /// means no managed credential exists; .some(.none) is an authoritative removal.
 @available(macOS 10.15, *)

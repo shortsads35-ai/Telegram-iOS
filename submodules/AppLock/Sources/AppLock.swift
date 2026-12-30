@@ -136,6 +136,8 @@ public final class AppLockContextImpl: AppLockContext {
     private var lastActiveValue: Bool = false
     private var biometricAuthenticationState = AppLockBiometricAuthenticationState()
     private var suppressAutomaticBiometrics = false
+    private var isLockable = false
+    private var hiddenAccountDisposable: Disposable?
     
     public init(rootPath: String, window: Window1?, rootController: UIViewController?, applicationBindings: TelegramApplicationBindings, accountManager: AccountManager<TelegramAccountManagerTypes>, presentationDataSignal: Signal<PresentationData, NoError>, lockIconInitialFrame: @escaping () -> CGRect?) {
         assert(Queue.mainQueue().isCurrent())
@@ -196,7 +198,9 @@ public final class AppLockContextImpl: AppLockContext {
                 strongSelf.lastActiveValue = false
             }
 
-            var shouldDisplayCoveringView = false
+            strongSelf.isLockable = accessChallengeData.data.isLockable
+            let isHiddenAccountOpen = accountManager.hiddenAccountSession.currentUnlockedId != nil
+            var shouldDisplayCoveringView = !isApplicationActive && isHiddenAccountOpen && !strongSelf.biometricAuthenticationState.suppressCoveringView
             var isCurrentlyLocked = false
             
             if !accessChallengeData.data.isLockable {
@@ -242,6 +246,8 @@ public final class AppLockContextImpl: AppLockContext {
                         }
                         passcodeController.ensureInputFocused()
                     } else {
+                        accountManager.hiddenAccountSession.closeUnlessInCall()
+                        
                         let passcodeController = PasscodeEntryController(applicationBindings: strongSelf.applicationBindings, accountManager: strongSelf.accountManager, appLockContext: strongSelf, presentationData: presentationData, presentationDataSignal: strongSelf.presentationDataSignal, statusBarHost: window?.statusBarHost, challengeData: accessChallengeData.data, biometrics: biometrics, arguments: PasscodeEntryControllerPresentationArguments(animated: !becameActiveRecently || strongSelf.suppressAutomaticBiometrics, lockIconInitialFrame: {
                             if let lockViewFrame = lockIconInitialFrame() {
                                 return lockViewFrame
@@ -281,7 +287,9 @@ public final class AppLockContextImpl: AppLockContext {
             if shouldDisplayCoveringView {
                 if strongSelf.coveringView == nil, let window = strongSelf.window {
                     let coveringView = LockedWindowCoveringView(theme: presentationData.theme)
-                    coveringView.updateSnapshot(getCoveringViewSnaphot(window: window))
+                    if !isHiddenAccountOpen {
+                        coveringView.updateSnapshot(getCoveringViewSnaphot(window: window))
+                    }
                     strongSelf.coveringView = coveringView
                     window.coveringView = coveringView
                     
@@ -303,6 +311,23 @@ public final class AppLockContextImpl: AppLockContext {
         
         self.currentState.set(.single(self.currentStateValue))
         
+        // A hidden account does not outlive the app's stay on screen, whatever the auto-lock setting: leaving the app
+        // closes it, and the passcode is asked for on return. A call keeps it until the call ends.
+        self.hiddenAccountDisposable = (combineLatest(queue: .mainQueue(),
+            applicationBindings.applicationInForeground,
+            accountManager.hiddenAccountSession.unlockedId,
+            accountManager.hiddenAccountSession.hasActiveCall
+        )
+        |> deliverOnMainQueue).startStrict(next: { [weak self] isInForeground, unlockedId, hasActiveCall in
+            guard let self, !isInForeground, unlockedId != nil, !hasActiveCall else {
+                return
+            }
+            if self.isLockable {
+                self.lock()
+            }
+            self.accountManager.hiddenAccountSession.close()
+        })
+        
         self.autolockTimeoutDisposable = (self.autolockTimeout.get()
         |> deliverOnMainQueue).startStrict(next: { [weak self] autolockTimeout in
             self?.updateLockState { state in
@@ -315,6 +340,7 @@ public final class AppLockContextImpl: AppLockContext {
     
     deinit {
         self.disposable?.dispose()
+        self.hiddenAccountDisposable?.dispose()
         self.autolockTimeoutDisposable?.dispose()
     }
 

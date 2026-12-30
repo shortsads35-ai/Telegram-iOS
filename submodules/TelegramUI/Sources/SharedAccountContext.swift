@@ -218,6 +218,11 @@ public final class SharedAccountContextImpl: SharedAccountContext {
         return self.activeAccountsPromise.get()
     }
     private var didPublishActiveAccounts = false
+    /// Hidden accounts that were opened and closed again. They are kept, without a connection, so that opening one again
+    /// does not put a second database and network beside those of the first; they are in no published list.
+    private var closedHiddenAccounts: [AccountRecordId: (context: AccountContext, sortIndex: Int32)] = [:]
+    private var needsActiveAccountsPublication = false
+    private var hiddenAccountSessionDisposable: Disposable?
     private let launchPrimaryAccountContextPromise = Promise<AccountContext?>()
     /// The primary account's context on a cold start with several accounts, as soon as it is ready and before
     /// `activeAccountContexts` publishes it with all the others: the app's root, the Settings tab's avatar and the wakeup
@@ -664,11 +669,12 @@ public final class SharedAccountContextImpl: SharedAccountContext {
         let startTime = CFAbsoluteTimeGetCurrent()
         
         let differenceDisposable = MetaDisposable()
-        let _ = (accountManager.accountRecords()
-        |> map { view -> (AccountRecordId?, [AccountRecordId: AccountAttributes], (AccountRecordId, Bool)?) in
+        let _ = (combineLatest(accountManager.accountRecords(), accountManager.hiddenAccountSession.unlockedId)
+        |> map { view, unlockedHiddenId -> (AccountRecordId?, [AccountRecordId: AccountAttributes], (AccountRecordId, Bool)?, Set<AccountRecordId>) in
             print("SharedAccountContextImpl: records appeared in \(CFAbsoluteTimeGetCurrent() - startTime)")
             
             var result: [AccountRecordId: AccountAttributes] = [:]
+            var hiddenIds = Set<AccountRecordId>()
             for record in view.records {
                 let isLoggedOut = record.attributes.contains(where: { attribute in
                     if case .loggedOut = attribute {
@@ -679,6 +685,14 @@ public final class SharedAccountContextImpl: SharedAccountContext {
                 })
                 if isLoggedOut {
                     continue
+                }
+                if record.isHiddenAccount {
+                    hiddenIds.insert(record.id)
+                    // Everything in the app works from the accounts published here, so a closed hidden account is
+                    // absent from all of it.
+                    if record.id != unlockedHiddenId {
+                        continue
+                    }
                 }
                 let isTestingEnvironment = record.attributes.contains(where: { attribute in
                     if case let .environment(environment) = attribute, case .test = environment.environment {
@@ -711,7 +725,13 @@ public final class SharedAccountContextImpl: SharedAccountContext {
                 })
                 return (authAccount.id, isTestingEnvironment)
             })
-            return (view.currentRecord?.id, result, authRecord)
+            var primaryId = view.currentRecord?.id
+            if let unlockedHiddenId, result[unlockedHiddenId] != nil {
+                primaryId = unlockedHiddenId
+            } else if let id = primaryId, hiddenIds.contains(id) {
+                primaryId = nil
+            }
+            return (primaryId, result, authRecord, hiddenIds)
         }
         |> distinctUntilChanged(isEqual: { lhs, rhs in
             if lhs.0 != rhs.0 {
@@ -726,9 +746,24 @@ public final class SharedAccountContextImpl: SharedAccountContext {
             if lhs.2?.1 != rhs.2?.1 {
                 return false
             }
+            if lhs.3 != rhs.3 {
+                return false
+            }
             return true
         })
-        |> deliverOnMainQueue).start(next: { primaryId, records, authRecord in
+        |> deliverOnMainQueue).start(next: { primaryId, records, authRecord, hiddenIds in
+            for (id, closed) in self.closedHiddenAccounts {
+                if records[id] != nil {
+                    self.closedHiddenAccounts.removeValue(forKey: id)
+                    if self.activeAccountsValue != nil && !self.activeAccountsValue!.accounts.contains(where: { $0.0 == id }) {
+                        self.activeAccountsValue!.accounts.append((id, closed.context, closed.sortIndex))
+                        self.managedAccountDisposables.set(self.updateAccountBackupData(account: closed.context.account).start(), forKey: id)
+                        self.needsActiveAccountsPublication = true
+                    }
+                } else if !hiddenIds.contains(id) {
+                    self.closedHiddenAccounts.removeValue(forKey: id)
+                }
+            }
             var addedSignals: [(AccountRecordId, Signal<AddedAccountResult, NoError>)] = []
             var addedAuthSignal: Signal<UnauthorizedAccount?, NoError> = .single(nil)
             for (id, attributes) in records {
@@ -924,6 +959,9 @@ public final class SharedAccountContextImpl: SharedAccountContext {
                 for id in removedIds {
                     hadUpdates = true
                     if let index = self.activeAccountsValue?.accounts.firstIndex(where: { $0.0 == id }) {
+                        if hiddenIds.contains(id), let account = self.activeAccountsValue?.accounts[index] {
+                            self.closeHiddenAccount(id: id, context: account.1, sortIndex: account.2)
+                        }
                         self.activeAccountsValue?.accounts.remove(at: index)
                         self.managedAccountDisposables.set(nil, forKey: id)
                     }
@@ -959,7 +997,8 @@ public final class SharedAccountContextImpl: SharedAccountContext {
                     }
                     return
                 }
-                if hadUpdates || !self.didPublishActiveAccounts {
+                if hadUpdates || self.needsActiveAccountsPublication || !self.didPublishActiveAccounts {
+                    self.needsActiveAccountsPublication = false
                     if !self.didPublishActiveAccounts {
                         for (id, _, _) in self.activeAccountsValue!.accounts {
                             launchSyncMark(accountId: id, .accountsPublished)
@@ -969,6 +1008,7 @@ public final class SharedAccountContextImpl: SharedAccountContext {
                     self.launchPrimaryAccountContextPromise.set(.never())
                     self.activeAccountsValue!.accounts.sort(by: { $0.2 < $1.2 })
                     self.activeAccountsPromise.set(.single(self.activeAccountsValue!))
+                    self.accountManager.hiddenAccountSession.updatePrimaryId(self.activeAccountsValue!.primary?.account.id)
                     
                     self.performAccountSettingsImportIfNecessary()
                 }
@@ -1215,7 +1255,13 @@ public final class SharedAccountContextImpl: SharedAccountContext {
         }
         
         let immediateHasOngoingCallValue = self.immediateHasOngoingCallValue
+        self.hiddenAccountSessionDisposable = (accountManager.hiddenAccountSession.unlockedId
+        |> deliverOnMainQueue).start(next: { id in
+            CallKitIntegration.shared?.updateRecordsCalls(id == nil)
+        })
+        
         self.hasOngoingCallDisposable = self.hasOngoingCall.get().start(next: { value in
+            accountManager.hiddenAccountSession.updateHasActiveCall(value)
             let _ = immediateHasOngoingCallValue.swap(value)
         })
         
@@ -1238,9 +1284,9 @@ public final class SharedAccountContextImpl: SharedAccountContext {
         self.updateNotificationTokensRegistration()
         
         if applicationBindings.isMainApp {
-            self.widgetDataContext = WidgetDataContext(basePath: self.basePath, inForeground: self.applicationBindings.applicationInForeground, activeAccounts: self.activeAccountContexts
-            |> map { _, accounts, _ in
-                return accounts.map { $0.1.account }
+            self.widgetDataContext = WidgetDataContext(basePath: self.basePath, inForeground: self.applicationBindings.applicationInForeground, activeAccounts: combineLatest(self.activeAccountContexts, accountManager.hiddenAccountIds)
+            |> map { activeAccounts, hiddenIds in
+                return activeAccounts.accounts.filter({ !hiddenIds.contains($0.0) }).map { $0.1.account }
             }, presentationData: self.presentationData, appLockContext: self.appLockContext as! AppLockContextImpl)
             
             let enableSpotlight = accountManager.sharedData(keys: Set([ApplicationSpecificSharedDataKeys.intentsSettings]))
@@ -1249,9 +1295,9 @@ public final class SharedAccountContextImpl: SharedAccountContext {
                 return intentsSettings.contacts
             }
             |> distinctUntilChanged
-            self.spotlightDataContext = SpotlightDataContext(appBasePath: applicationBindings.containerPath, accountManager: accountManager, accounts: combineLatest(enableSpotlight, self.activeAccountContexts
-            |> map { _, accounts, _ in
-                return accounts.map { _, account, _ in
+            self.spotlightDataContext = SpotlightDataContext(appBasePath: applicationBindings.containerPath, accountManager: accountManager, accounts: combineLatest(enableSpotlight, combineLatest(self.activeAccountContexts, accountManager.hiddenAccountIds)
+            |> map { activeAccounts, hiddenIds in
+                return activeAccounts.accounts.filter({ !hiddenIds.contains($0.0) }).map { _, account, _ in
                     return account.account
                 }
             }) |> map { enableSpotlight, accounts in
@@ -1327,6 +1373,27 @@ public final class SharedAccountContextImpl: SharedAccountContext {
         }
         
         self.didPerformAccountSettingsImport = true
+    }
+    
+    private func closeHiddenAccount(id: AccountRecordId, context: AccountContext, sortIndex: Int32) {
+        self.closedHiddenAccounts[id] = (context, sortIndex)
+        
+        for type in [MediaManagerPlayerType.voice, .music, .file] {
+            self.mediaManager.setPlaylist(nil, type: type, control: .playback(.pause))
+        }
+        
+        // The wakeup manager turns the connections of the accounts it is given on and off. It learns that this one is
+        // gone a little later than this and may turn it on once more until then.
+        let disconnect: () -> Void = { [weak self] in
+            guard let self, let context = self.closedHiddenAccounts[id]?.context else {
+                return
+            }
+            context.account.shouldBeServiceTaskMaster.set(.single(.never))
+            context.account.shouldKeepOnlinePresence.set(.single(false))
+            context.account.shouldKeepBackgroundDownloadConnections.set(.single(false))
+        }
+        disconnect()
+        Queue.mainQueue().after(1.0, disconnect)
     }
     
     private func updateAccountBackupData(account: Account) -> Signal<Never, NoError> {
@@ -1961,25 +2028,40 @@ public final class SharedAccountContextImpl: SharedAccountContext {
             return true
         })
         
+        let storedCurrentId = self.accountManager.accountRecords()
+        |> map { view -> AccountRecordId? in
+            return view.currentRecord?.id
+        }
+        |> distinctUntilChanged
+        
         let updatedApsToken = self.apsNotificationToken |> distinctUntilChanged(isEqual: { $0 == $1 })
         self.registeredNotificationTokensDisposable.set((combineLatest(
             queue: .mainQueue(),
             settings,
             self.activeAccountContexts,
+            combineLatest(self.accountManager.hiddenAccountIds, storedCurrentId),
             updatedApsToken
         )
-        |> mapToSignal { settings, activeAccountsAndInfo, apsNotificationToken -> Signal<(Bool, Data?), NoError> in
+        |> mapToSignal { settings, activeAccountsAndInfo, hiddenIdsAndStoredCurrentId, apsNotificationToken -> Signal<(Bool, Data?), NoError> in
             let (primary, activeAccounts, _) = activeAccountsAndInfo
+            let (hiddenIds, storedCurrentId) = hiddenIdsAndStoredCurrentId
+            // A hidden account's tokens are taken back while it is open, and it is not named to the others' registrations.
+            let visibleAccounts = activeAccounts.filter({ !hiddenIds.contains($0.0) })
             var appliedApsList: [Signal<Bool?, NoError>] = []
             var appliedVoipList: [Signal<Never, NoError>] = []
-            var activeProductionUserIds = activeAccounts.map({ $0.1 }).filter({ !$0.account.testingEnvironment }).map({ $0.account.peerId.id })
-            var activeTestingUserIds = activeAccounts.map({ $0.1 }).filter({ $0.account.testingEnvironment }).map({ $0.account.peerId.id })
+            var activeProductionUserIds = visibleAccounts.map({ $0.1 }).filter({ !$0.account.testingEnvironment }).map({ $0.account.peerId.id })
+            var activeTestingUserIds = visibleAccounts.map({ $0.1 }).filter({ $0.account.testingEnvironment }).map({ $0.account.peerId.id })
             
             let allProductionUserIds = activeProductionUserIds
             let allTestingUserIds = activeTestingUserIds
             
             if !settings.allAccounts {
-                if let primary = primary {
+                // With a hidden account open, the one that stays selected under it keeps its notifications.
+                var notifiedAccount = primary
+                if let primary, hiddenIds.contains(primary.account.id) {
+                    notifiedAccount = visibleAccounts.first(where: { $0.0 == storedCurrentId })?.1
+                }
+                if let primary = notifiedAccount {
                     if !primary.account.testingEnvironment {
                         activeProductionUserIds = [primary.account.peerId.id]
                         activeTestingUserIds = []
@@ -2081,6 +2163,9 @@ public final class SharedAccountContextImpl: SharedAccountContext {
         if self.activeAccountsValue?.primary?.account.id == id {
             return
         }
+        
+        // The stored selection may already be this account: a hidden one is shown over it.
+        self.accountManager.hiddenAccountSession.close()
         
         assert(Queue.mainQueue().isCurrent())
         var chatsBadge: String?
