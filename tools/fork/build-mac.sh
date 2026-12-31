@@ -7,12 +7,25 @@ BASE="$HOME/tt-messenger"
 REPO="$BASE/telegram-ios"
 CONFIG="$BASE/configuration.json"
 LOG="$BASE/build.log"
-BRANCH="claude/baseline-build"
+BRANCH="claude/tt-messenger"
 export GIT_TERMINAL_PROMPT=0
+export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+
+echo "== 0/4 Checks"
+[ -d "$DEVELOPER_DIR" ] || { echo "Xcode is not in Applications. Install it from the App Store first."; exit 1; }
+xcodebuild -checkFirstLaunchStatus || { echo "Open Xcode once, accept the terms and let it finish installing, then run this again."; exit 1; }
+xcodebuild -version
+xcrun simctl list runtimes available | grep -q "^iOS" || { echo "The iOS simulator is missing. Xcode > Settings > Components > iOS."; exit 1; }
+# Xcode ships without the Metal compiler; it is a separate download.
+if ! xcrun metal --version >/dev/null 2>&1; then
+    echo "Downloading Apple's Metal compiler"
+    xcodebuild -downloadComponent MetalToolchain
+    xcrun metal --version >/dev/null
+fi
 
 mkdir -p "$BASE"
 
-echo "== 1/3 Source code"
+echo "== 1/4 Source code"
 if [ ! -d "$REPO/.git" ]; then
     git clone --depth 1 --branch "$BRANCH" https://github.com/shortsads35-ai/Telegram-iOS.git "$REPO"
 else
@@ -21,7 +34,12 @@ fi
 cd "$REPO"
 git submodule update --init --recursive --depth 1 --jobs 4
 
-echo "== 2/3 Settings"
+echo "== 2/4 Settings"
+# The settings file may have been sent over from another Mac.
+if [ ! -f "$CONFIG" ] && [ -f "$HOME/Downloads/configuration.json" ]; then
+    mv "$HOME/Downloads/configuration.json" "$CONFIG"
+    chmod 600 "$CONFIG"
+fi
 if [ ! -f "$CONFIG" ]; then
     read -r -p "api_id (my.telegram.org/apps): " API_ID
     read -r -s -p "api_hash (hidden while typing): " API_HASH
@@ -45,13 +63,8 @@ if [ "$MEMORY" -le 8589934592 ]; then
 elif [ "$MEMORY" -le 17179869184 ]; then
     echo "build --jobs=3" >> local.bazelrc
 fi
-# Xcode ships without the Metal compiler; it is a separate download.
-if ! xcrun metal --version >/dev/null 2>&1; then
-    echo "The Metal compiler is missing. Run: xcodebuild -downloadComponent MetalToolchain"
-    exit 1
-fi
 
-echo "== 3/3 Build (hours the first time; log: $LOG)"
+echo "== 3/4 Build (hours the first time; log: $LOG)"
 # caffeinate keeps the Mac awake while the build runs.
 if caffeinate -ims python3 -u build-system/Make/Make.py --overrideXcodeVersion \
     --cacheDir="$BASE/cache" \
@@ -67,3 +80,21 @@ else
     grep -E "error:|ERROR:|FATAL" "$LOG" | tail -30 || true
     exit 1
 fi
+
+echo "== 4/4 Start in the simulator"
+APP_DIR="$BASE/sim/current"
+rm -rf "$APP_DIR"
+mkdir -p "$APP_DIR"
+ditto -x -k "$REPO/bazel-bin/Telegram/Telegram.ipa" "$APP_DIR"
+DEVICE="$(xcrun simctl list devices available -j | python3 -c '
+import json, sys
+devices = [d for runtime, items in json.load(sys.stdin)["devices"].items() if ".iOS-" in runtime for d in items if d["name"].startswith("iPhone")]
+booted = [d for d in devices if d["state"] == "Booted"]
+print((booted or devices or [{"udid": ""}])[0]["udid"])
+')"
+[ -n "$DEVICE" ] || { echo "No iPhone simulator. Add one in Xcode > Window > Devices and Simulators."; exit 1; }
+xcrun simctl bootstatus "$DEVICE" -b | tail -1
+xcrun simctl install "$DEVICE" "$APP_DIR/Payload/Telegram.app"
+xcrun simctl launch "$DEVICE" ph.telegra.Telegraph
+open /Applications/Xcode.app/Contents/Applications/DeviceHub.app || true
+echo "== READY"
