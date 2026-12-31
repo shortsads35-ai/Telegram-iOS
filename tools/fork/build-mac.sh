@@ -15,7 +15,16 @@ echo "== 0/4 Checks"
 [ -d "$DEVELOPER_DIR" ] || { echo "Xcode is not in Applications. Install it from the App Store first."; exit 1; }
 xcodebuild -checkFirstLaunchStatus || { echo "Open Xcode once, accept the terms and let it finish installing, then run this again."; exit 1; }
 xcodebuild -version
-xcrun simctl list runtimes available | grep -q "^iOS" || { echo "The iOS simulator is missing. Xcode > Settings > Components > iOS."; exit 1; }
+has_ios_simulator() {
+    local runtimes
+    runtimes="$(xcrun simctl list runtimes available)"
+    [[ "$runtimes" == *"iOS "* ]]
+}
+if ! has_ios_simulator; then
+    echo "Downloading Apple's iOS simulator (several GB)"
+    caffeinate -ims xcodebuild -downloadPlatform iOS
+    has_ios_simulator || { echo "The iOS simulator is still missing:"; xcrun simctl list runtimes; exit 1; }
+fi
 # Xcode ships without the Metal compiler; it is a separate download.
 if ! xcrun metal --version >/dev/null 2>&1; then
     echo "Downloading Apple's Metal compiler"
