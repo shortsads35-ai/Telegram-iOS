@@ -948,7 +948,8 @@ struct PremiumIntroConfiguration {
     let businessPerks: [PremiumPerk]
     
     fileprivate init(perks: [PremiumPerk], businessPerks: [PremiumPerk]) {
-        self.perks = perks
+        // There are no alternate app icons in Angerona, so the perk is never shown, whatever the server sends.
+        self.perks = perks.filter { $0 != .appIcons }
         self.businessPerks = businessPerks
     }
     

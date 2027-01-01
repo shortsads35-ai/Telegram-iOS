@@ -154,10 +154,7 @@ private final class WebBrowserItemNode: ListViewItemNode {
                         let image = renderSettingsIcon(name: "Chat/Context Menu/Globe", backgroundColors: [UIColor(rgb: 0x8E8E93)])!
                         updatedIconSignal = openInAppIcon(engine: item.context.engine, appIcon: .image(image: image), withChrome: false)
                     } else {
-                        let icons = item.context.sharedContext.applicationBindings.getAvailableAlternateIcons()
-                        let current = item.context.sharedContext.applicationBindings.getAlternateIconName()
-                        let currentIcon = icons.first(where: { $0.name == current })?.imageName ?? "BlueIcon"
-                        if let image = UIImage(named: currentIcon, in: getAppBundle(), compatibleWith: nil) {
+                        if let image = UIImage(bundleImageName: "Settings/AngeronaIcon") {
                             updatedIconSignal = openInAppIcon(engine: item.context.engine, appIcon: .image(image: image))
                         }
                     }
