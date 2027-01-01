@@ -319,7 +319,8 @@ public final class PasscodeEntryController: ViewController {
                 return (record.id, verifier)
             }
         }
-        |> deliverOn(Queue.concurrentDefaultQueue())
+        // A serial queue: a concurrent one lets the completion overtake the value, which is then lost.
+        |> deliverOn(Queue())
         |> map { records -> AccountRecordId? in
             guard let verifierId = try? PasscodeCredentialStore.shared.matchVerifier(code, verifiers: records.map({ $0.1 })) else {
                 return nil

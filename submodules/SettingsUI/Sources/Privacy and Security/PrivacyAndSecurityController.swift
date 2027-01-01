@@ -658,12 +658,17 @@ private func stringForSelectiveSettings(strings: PresentationStrings, settings: 
     }
 }
 
+private enum HiddenAccountRow {
+    case hide
+    case show
+}
+
 private func privacyAndSecurityControllerEntries(
     presentationData: PresentationData,
     state: PrivacyAndSecurityControllerState,
     privacySettings: AccountPrivacySettings?,
     accessChallengeData: PostboxAccessChallengeData,
-    isHiddenAccount: Bool,
+    hiddenAccountRow: HiddenAccountRow?,
     blockedPeerCount: Int?,
     activeWebsitesCount: Int,
     hasTwoStepAuth: Bool?,
@@ -703,8 +708,10 @@ private func privacyAndSecurityControllerEntries(
     } else {
         entries.append(.passcode(presentationData.theme, presentationData.strings.PrivacySettings_Passcode, false, passcodeValue))
     }
-    let hiddenAccountStrings = HiddenAccountStrings(presentationData.strings)
-    entries.append(.hiddenAccount(presentationData.theme, isHiddenAccount ? hiddenAccountStrings.showTitle : hiddenAccountStrings.hideTitle))
+    if let hiddenAccountRow {
+        let hiddenAccountStrings = HiddenAccountStrings(presentationData.strings)
+        entries.append(.hiddenAccount(presentationData.theme, hiddenAccountRow == .show ? hiddenAccountStrings.showTitle : hiddenAccountStrings.hideTitle))
+    }
     var twoStepAuthString = ""
     if let hasTwoStepAuth = hasTwoStepAuth {
         twoStepAuthString = hasTwoStepAuth ? presentationData.strings.PrivacySettings_PasscodeOn : presentationData.strings.PrivacySettings_PasscodeOff
@@ -1610,12 +1617,16 @@ public func privacyAndSecurityController(
     )
     
     let accountId = context.account.id
-    let isHiddenAccount = context.sharedContext.accountManager.hiddenAccountIds
-    |> map { ids -> Bool in
-        return ids.contains(accountId)
+    let hiddenAccountRow = context.sharedContext.accountManager.hiddenAccountIds
+    |> map { ids -> HiddenAccountRow? in
+        if ids.contains(accountId) {
+            return .show
+        }
+        // Once an account is hidden, the visible ones do not mention the feature.
+        return ids.isEmpty ? .hide : nil
     }
     |> distinctUntilChanged
-    
+
     let signal = combineLatest(
         queue: .mainQueue(),
         context.sharedContext.presentationData,
@@ -1626,15 +1637,15 @@ public func privacyAndSecurityController(
         context.engine.peers.recentPeers(),
         blockedPeersState.get(),
         webSessionsContext.state,
-        combineLatest(context.sharedContext.accountManager.accessChallengeData(), isHiddenAccount),
+        combineLatest(context.sharedContext.accountManager.accessChallengeData(), hiddenAccountRow),
         combineLatest(twoStepAuth.get(), twoStepAuthDataValue.get()),
         combineLatest(passkeys.get(), passkeysDataValue.get()),
         context.engine.data.subscribe(TelegramEngine.EngineData.Item.Configuration.App()),
         context.engine.data.subscribe(TelegramEngine.EngineData.Item.Peer.Peer(id: context.account.peerId)),
         loginEmail
     )
-    |> map { presentationData, state, privacySettings, noticeView, webBrowserData, recentPeers, blockedPeersState, activeWebsitesState, accessChallengeDataAndIsHidden, twoStepAuth, passkeys, appConfiguration, accountPeer, loginEmail -> (ItemListControllerState, (ItemListNodeState, Any)) in
-        let (accessChallengeData, isHiddenAccount) = accessChallengeDataAndIsHidden
+    |> map { presentationData, state, privacySettings, noticeView, webBrowserData, recentPeers, blockedPeersState, activeWebsitesState, accessChallengeDataAndHiddenAccountRow, twoStepAuth, passkeys, appConfiguration, accountPeer, loginEmail -> (ItemListControllerState, (ItemListNodeState, Any)) in
+        let (accessChallengeData, hiddenAccountRow) = accessChallengeDataAndHiddenAccountRow
         var canAutoarchive = false
         if let data = appConfiguration.data, let hasAutoarchive = data["autoarchive_setting_available"] as? Bool {
             canAutoarchive = hasAutoarchive
@@ -1668,7 +1679,7 @@ public func privacyAndSecurityController(
             defaultWebBrowser = presentationData.strings.WebBrowser_Telegram
         }
         
-        let listState = ItemListNodeState(presentationData: ItemListPresentationData(presentationData), entries: privacyAndSecurityControllerEntries(presentationData: presentationData, state: state, privacySettings: privacySettings, accessChallengeData: accessChallengeData.data, isHiddenAccount: isHiddenAccount, blockedPeerCount: blockedPeersState.totalCount, activeWebsitesCount: activeWebsitesState.sessions.count, hasTwoStepAuth: twoStepAuth.0, twoStepAuthData: twoStepAuth.1, hasPasskeys: passkeys.0, displayPasskeys: displayPasskeys, canAutoarchive: canAutoarchive, isPremiumDisabled: isPremiumDisabled, isPremium: isPremium, loginEmail: loginEmail, accountPeer: accountPeer, defaultWebBrowser: defaultWebBrowser, appConfiguration: appConfiguration), style: .blocks, ensureVisibleItemTag: focusOnItemTag, animateChanges: false)
+        let listState = ItemListNodeState(presentationData: ItemListPresentationData(presentationData), entries: privacyAndSecurityControllerEntries(presentationData: presentationData, state: state, privacySettings: privacySettings, accessChallengeData: accessChallengeData.data, hiddenAccountRow: hiddenAccountRow, blockedPeerCount: blockedPeersState.totalCount, activeWebsitesCount: activeWebsitesState.sessions.count, hasTwoStepAuth: twoStepAuth.0, twoStepAuthData: twoStepAuth.1, hasPasskeys: passkeys.0, displayPasskeys: displayPasskeys, canAutoarchive: canAutoarchive, isPremiumDisabled: isPremiumDisabled, isPremium: isPremium, loginEmail: loginEmail, accountPeer: accountPeer, defaultWebBrowser: defaultWebBrowser, appConfiguration: appConfiguration), style: .blocks, ensureVisibleItemTag: focusOnItemTag, animateChanges: false)
         
         return (controllerState, (listState, arguments))
     }

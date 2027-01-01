@@ -77,7 +77,8 @@ private func hideAccount(context: AccountContext, code: String, kind: PasscodeKi
         return transaction.getRecords().compactMap({ $0.hiddenAccountAttribute?.verifier })
     }
     |> castError(HideAccountError.self)
-    |> deliverOn(Queue.concurrentDefaultQueue())
+    // A serial queue: a concurrent one lets the completion overtake the value, which is then lost.
+    |> deliverOn(Queue())
     |> mapToSignal { verifiers -> Signal<PasscodeVerifier, HideAccountError> in
         do {
             let store = PasscodeCredentialStore.shared
